@@ -31,8 +31,16 @@ For a TLS-protected PostgreSQL connection, set `sslmode` to an appropriate
 value such as `verify-full` and include the corresponding PostgreSQL client
 parameters (for example, a trusted CA certificate path). The operator is
 responsible for configuring PostgreSQL TLS and mounting those certificate files
-in the API server and cache server. Certificate provisioning and pod-to-pod TLS
-manifests are outside these overlays' scope.
+in the API server and cache server. Certificate provisioning for the database
+connection is outside these overlays' scope.
 
 Use the same pattern with
 `platform-agnostic-multi-user-postgresql` for a multi-user installation.
+
+## Pod-to-pod TLS
+
+For a standalone installation with TLS between the KFP components, use
+[`cert-manager/platform-agnostic-standalone-tls-postgresql`](../cert-manager/platform-agnostic-standalone-tls-postgresql/README.md)
+in place of `platform-agnostic-postgresql`. It inherits the same required
+`sslmode` choice. Its TLS covers the traffic between KFP components, not the
+API server's connection to PostgreSQL, which the `sslmode` above protects.
