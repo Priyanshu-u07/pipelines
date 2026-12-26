@@ -12,12 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Package expression evaluates CEL parameter selectors and trigger conditions.
 package expression
 
 import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/google/cel-go/cel"
@@ -92,6 +94,7 @@ func New() (*Expr, error) {
 // programOptions are shared by Select and Condition so both get the same budget.
 func programOptions() []cel.ProgramOption {
 	return []cel.ProgramOption{
+		//nolint:staticcheck // Matches the existing decls.NewFunction declarations; migrating both to cel.Function is separate.
 		cel.Functions(
 			&functions.Overload{
 				Operator: parseJsonCelOverloadID,
@@ -101,14 +104,14 @@ func programOptions() []cel.ProgramOption {
 		cel.CostTracking(sizeCostEstimator{}),
 		cel.CostLimit(MaxEvaluationCost),
 		cel.CostTrackerOptions(
-			interpreter.OverloadCostTracker(parseJsonCelOverloadID, parseJsonCost),
+			interpreter.OverloadCostTracker(parseJsonCelOverloadID, parseJSONCost),
 		),
 	}
 }
 
-// parseJsonCost charges parseJson by input size. CEL otherwise counts a
+// parseJSONCost charges parseJson by input size. CEL otherwise counts a
 // custom-function call as 1, so repeated large parses would go unbudgeted.
-func parseJsonCost(args []ref.Val, _ ref.Val) *uint64 {
+func parseJSONCost(args []ref.Val, _ ref.Val) *uint64 {
 	cost := uint64(1)
 	if len(args) == 1 {
 		if str, ok := args[0].Value().(string); ok {
@@ -120,8 +123,8 @@ func parseJsonCost(args []ref.Val, _ ref.Val) *uint64 {
 
 // evalError explains cost-limit failures in actionable terms.
 func evalError(err error) error {
-	var cancelled interpreter.EvalCancelledError
-	if errors.As(err, &cancelled) && cancelled.Cause == interpreter.CostLimitExceeded {
+	var canceled interpreter.EvalCancelledError
+	if errors.As(err, &canceled) && canceled.Cause == interpreter.CostLimitExceeded {
 		return fmt.Errorf("exceeded the evaluation cost limit of %d; simplify the expression or reduce the size of its input: %w",
 			MaxEvaluationCost, err)
 	}
@@ -141,12 +144,26 @@ func truncate(expr string) string {
 	return expr[:cut] + "..."
 }
 
+// compileError keeps CEL's message, which repeats the source line with a caret
+// under the error, only for short expressions. For long ones it keeps the
+// position and message of each error.
+func compileError(expr string, issues *cel.Issues) error {
+	if len(expr) <= maxErrorExpressionLength {
+		return issues.Err()
+	}
+	var msgs []string
+	for _, e := range issues.Errors() {
+		msgs = append(msgs, fmt.Sprintf("ERROR: %d:%d: %s", e.Location.Line(), e.Location.Column()+1, e.Message))
+	}
+	return errors.New(truncate(strings.Join(msgs, "\n")))
+}
+
 // Select from a protobuf.Value using a CEL expression.
 // Fields of protobuf.Value can be directly referenced in the select expression.
 func (e *Expr) Select(v *structpb.Value, expr string) (*structpb.Value, error) {
 	ast, issues := e.selectEnv.Compile(expr)
 	if issues != nil && issues.Err() != nil {
-		return nil, issues.Err()
+		return nil, compileError(expr, issues)
 	}
 	program, err := e.selectEnv.Program(ast, programOptions()...)
 	if err != nil {
@@ -200,7 +217,7 @@ func (e *Expr) Select(v *structpb.Value, expr string) (*structpb.Value, error) {
 func (e *Expr) Condition(input *pipelinespec.ExecutorInput, condition string) (bool, error) {
 	ast, issues := e.conditionEnv.Compile(condition)
 	if issues != nil && issues.Err() != nil {
-		return false, fmt.Errorf("trigger condition %q: %w", truncate(condition), issues.Err())
+		return false, fmt.Errorf("trigger condition %q: %w", truncate(condition), compileError(condition, issues))
 	}
 	program, err := e.conditionEnv.Program(ast, programOptions()...)
 	if err != nil {

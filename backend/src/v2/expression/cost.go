@@ -23,10 +23,12 @@ import (
 )
 
 // sizeCostEstimator prices +, in, ordering comparisons, size() of strings and
-// bytes()/string() conversions by operand size.
+// conversions from strings by operand size.
 // CEL picks runtime costs by overload ID, which is empty when operand types are
 // unknown (parameter values, parseJson results, struct fields), so these calls
 // would cost 1 at any size and doubling a value with + would go unbudgeted.
+// CEL never prices double(), int(), uint(), duration() or timestamp() parsing,
+// so those are charged for typed strings too.
 // CEL's defaults already price the other operations, so it returns nil for them.
 type sizeCostEstimator struct{}
 
@@ -55,8 +57,14 @@ func (sizeCostEstimator) CallCost(function, overloadID string, args []ref.Val, r
 			return costOf(1 + min(size(args[0]), size(args[1]))/stringCostDivisor)
 		}
 	case overloads.TypeConvertBytes, overloads.TypeConvertString:
-		// Converting copies the value.
+		// Converting copies the value. CEL prices these itself when the type is known.
 		if overloadID == "" && len(args) == 1 {
+			return costOf(1 + size(args[0])/stringCostDivisor)
+		}
+	case overloads.TypeConvertDouble, overloads.TypeConvertInt, overloads.TypeConvertUint,
+		overloads.TypeConvertDuration, overloads.TypeConvertTimestamp:
+		// Parsing a string scans it. CEL prices none of these, typed or not.
+		if len(args) == 1 && args[0].Type() == types.StringType {
 			return costOf(1 + size(args[0])/stringCostDivisor)
 		}
 	case overloads.Size:

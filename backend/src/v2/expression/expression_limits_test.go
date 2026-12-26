@@ -189,6 +189,20 @@ func TestErrorsIdentifyExpression(t *testing.T) {
 		require.Error(t, err)
 		require.Contains(t, err.Error(), `trigger condition "inputs.parameter_values["`)
 	})
+	t.Run("compile error of a long expression keeps only the position and message", func(t *testing.T) {
+		long := "inputs.parameter_values['" + strings.Repeat("x", 300) + "'] == undeclared"
+		_, err := expr.Condition(conditionInput(nil), long)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "ERROR: 1:")
+		require.Contains(t, err.Error(), "undeclared reference to 'undeclared'")
+		require.NotContains(t, err.Error(), long)
+		require.Less(t, len(err.Error()), 500)
+
+		_, err = expr.Select(structpb.NewStringValue(""), long)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "undeclared reference to 'undeclared'")
+		require.Less(t, len(err.Error()), 250)
+	})
 	t.Run("invalid JSON", func(t *testing.T) {
 		condition := "parseJson(inputs.parameter_values['p']) == 1"
 		_, err := expr.Condition(conditionInput(map[string]string{"p": "not json"}), condition)
@@ -294,6 +308,39 @@ func TestConversionsAndSizeAreChargedBySize(t *testing.T) {
 	})
 	t.Run("size() of a list is allowed", func(t *testing.T) {
 		got, err := expr.Condition(input, "size("+loop+") == 1000")
+		require.NoError(t, err)
+		require.True(t, got)
+	})
+
+	// Leading zeros keep each value valid, so every call parses the whole string.
+	zeros := strings.Repeat("0", 1<<20)
+	parsed := conditionInput(map[string]string{
+		"l":         jsonIntList(t, 1000),
+		"number":    zeros + "1",
+		"duration":  zeros + "1s",
+		"timestamp": "2020-01-01T00:00:00." + zeros + "Z",
+	})
+	for _, c := range []struct{ conv, param, check string }{
+		{"double", "number", "> 0.0"},
+		{"int", "number", "> 0"},
+		{"uint", "number", "> 0u"},
+		{"duration", "duration", "> duration('0s')"},
+		{"timestamp", "timestamp", "> timestamp('2000-01-01T00:00:00Z')"},
+	} {
+		param := "inputs.parameter_values['" + c.param + "']"
+		t.Run(c.conv+"() of a large string in a loop", func(t *testing.T) {
+			_, err := expr.Condition(parsed, loop+".all(x, "+c.conv+"("+param+") "+c.check+")")
+			require.ErrorContains(t, err, costLimitMessage)
+		})
+		t.Run(c.conv+"() of a large typed string in a loop", func(t *testing.T) {
+			// string() gives s a known type, so CEL resolves the conversion's overload.
+			condition := "[string(" + param + ")].exists(s, " + loop + ".all(x, " + c.conv + "(s) " + c.check + "))"
+			_, err := expr.Condition(parsed, condition)
+			require.ErrorContains(t, err, costLimitMessage)
+		})
+	}
+	t.Run("numeric conversions of small parameters are allowed", func(t *testing.T) {
+		got, err := expr.Condition(input, "double(inputs.parameter_values['num']) == 7.0 && int(inputs.parameter_values['n']) == 7")
 		require.NoError(t, err)
 		require.True(t, got)
 	})
